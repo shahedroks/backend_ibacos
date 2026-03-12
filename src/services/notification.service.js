@@ -12,6 +12,8 @@ import {
   sendWelcomeSMS,
 } from "./sms.service.js";
 import { sendPushNotification } from "../utils/firebase.js";
+import { emitToUser } from "../realtime/index.js";
+import { REALTIME_EVENTS } from "../realtime/events.js";
 
 // ✅ Create and send notification (database storage + Push Notification)
 export const createNotification = async (
@@ -54,6 +56,17 @@ export const createNotification = async (
         sound: "default",
       }
     );
+
+    // 🔌 Realtime: notify connected web/mobile clients
+    emitToUser(userId, REALTIME_EVENTS.NOTIFICATION_NEW, {
+      id: notification.id,
+      type,
+      title,
+      message,
+      dataJson: notification.dataJson,
+      createdAt: notification.createdAt,
+      ...(data && typeof data === "object" ? data : {}),
+    });
 
     return notification;
   } catch (err) {

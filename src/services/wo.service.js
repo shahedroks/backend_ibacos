@@ -8,6 +8,8 @@ import {
   notifyWOCompleted,
 } from "./notification.service.js";
 import { uploadImageToService } from "../utils/imageUpload.js";
+import { emitToUser, emitToRoles } from "../realtime/index.js";
+import { REALTIME_EVENTS } from "../realtime/events.js";
 
 const generateWONumber = () => "WO-" + Date.now();
 
@@ -68,6 +70,17 @@ export const createWOFromSR = async (req, res, next) => {
       await notifyWOAssignment(Number(technicianId), wo);
     }
 
+    // Realtime: new WO for dispatchers/admins and assigned tech
+    const payload = { workOrderId: wo.id, woNumber: wo.woNumber, status: wo.status, srId: wo.srId, customerId: wo.customerId, technicianId: wo.technicianId, dispatcherId: wo.dispatcherId };
+    emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_CREATED, payload);
+    if (technicianId) {
+      emitToUser(Number(technicianId), REALTIME_EVENTS.WORK_ORDER_ASSIGNED, payload);
+    emitToUser(Number(technicianId), REALTIME_EVENTS.TECHNICIAN_JOBS_UPDATED, {
+      technicianId: Number(technicianId),
+      reason: "WORK_ORDER_ASSIGNED_FROM_SR",
+    });
+    }
+
     return res.status(201).json(wo);
   } catch (error) {
     next(error);
@@ -108,6 +121,15 @@ export const assignWorkOrder = async (woId, technicianId, assignerId) => {
 
   // Send notification to technician
   await notifyWOAssignment(Number(technicianId), wo);
+
+  const payload = { workOrderId: wo.id, woNumber: wo.woNumber, status: wo.status, technicianId: wo.technicianId, dispatcherId: wo.dispatcherId, customerId: wo.customerId };
+  emitToUser(Number(technicianId), REALTIME_EVENTS.WORK_ORDER_ASSIGNED, payload);
+  emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_ASSIGNED, payload);
+
+  emitToUser(Number(technicianId), REALTIME_EVENTS.TECHNICIAN_JOBS_UPDATED, {
+    technicianId: Number(technicianId),
+    reason: "WORK_ORDER_ASSIGNED",
+  });
 
   return wo;
 };
@@ -167,6 +189,21 @@ export const respondToWorkOrder = async (woId, techId, action) => {
     await notifyWOAccepted(wo.dispatcherId, updated);
   }
 
+  const payload = { workOrderId: updated.id, woNumber: updated.woNumber, status: updated.status, technicianId: updated.technicianId, dispatcherId: updated.dispatcherId, customerId: updated.customerId };
+  if (action === "ACCEPT") {
+    emitToUser(wo.dispatcherId, REALTIME_EVENTS.WORK_ORDER_ACCEPTED, payload);
+    emitToUser(techId, REALTIME_EVENTS.WORK_ORDER_ACCEPTED, payload);
+    emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_ACCEPTED, payload);
+  } else {
+    emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_DECLINED, payload);
+  }
+
+   // Technician jobs changed: incoming/available/active lists may need refresh
+  emitToUser(techId, REALTIME_EVENTS.TECHNICIAN_JOBS_UPDATED, {
+    technicianId: techId,
+    reason: `WORK_ORDER_${action}`,
+  });
+
   return updated;
 };
 
@@ -197,6 +234,18 @@ export const startWorkOrder = async (woId, techId, location) => {
       startedAt: new Date(),
     },
   });
+
+  const updated = await prisma.workOrder.findUnique({ where: { id: woId } });
+  const payload = updated ? { workOrderId: updated.id, woNumber: updated.woNumber, status: updated.status, technicianId: updated.technicianId, dispatcherId: updated.dispatcherId, customerId: updated.customerId } : { workOrderId: woId, status: "IN_PROGRESS" };
+  emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_STARTED, payload);
+  if (updated?.customerId) emitToUser(updated.customerId, REALTIME_EVENTS.WORK_ORDER_STARTED, payload);
+
+  if (updated?.technicianId) {
+    emitToUser(updated.technicianId, REALTIME_EVENTS.TECHNICIAN_JOBS_UPDATED, {
+      technicianId: updated.technicianId,
+      reason: "WORK_ORDER_STARTED",
+    });
+  }
 
   await prisma.technicianCheckin.create({
     data: {
@@ -295,6 +344,17 @@ export const completeWorkOrder = async (
   // Notify dispatcher
   if (wo.dispatcherId) {
     await notifyWOCompleted(wo.dispatcherId, updated);
+  }
+
+  const payload = { workOrderId: updated.id, woNumber: updated.woNumber, status: updated.status, technicianId: updated.technicianId, dispatcherId: updated.dispatcherId, customerId: updated.customerId };
+  emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_COMPLETED, payload);
+  if (updated.customerId) emitToUser(updated.customerId, REALTIME_EVENTS.WORK_ORDER_COMPLETED, payload);
+
+  if (updated.technicianId) {
+    emitToUser(updated.technicianId, REALTIME_EVENTS.TECHNICIAN_JOBS_UPDATED, {
+      technicianId: updated.technicianId,
+      reason: "WORK_ORDER_COMPLETED",
+    });
   }
 
   return updated;

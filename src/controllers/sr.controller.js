@@ -27,7 +27,7 @@ export const createSR = async (req, res, next) => {
     const {
       name,
       email,
-      phone,
+      phone: phoneRaw,
       address,
       streetAddress,
       city,
@@ -46,17 +46,38 @@ export const createSR = async (req, res, next) => {
       preferredTime,
       scheduledAt, // Call center can set scheduled appointment time
       notes, // Call center appointment notes
+      customerId: customerIdBody, // When creating SR for existing customer (e.g. after search-customer)
     } = req.body;
 
-    // Validate required fields (serviceId is now required, subserviceId is optional)
-    if (!phone || !address || !categoryId || !serviceId) {
-      return res.status(400).json({
-        message: "Phone, address, categoryId, and serviceId are required",
-      });
+    // Normalize phone: accept string or number so "45455469" and 45455469 both work
+    const phone =
+      phoneRaw != null && phoneRaw !== ""
+        ? String(phoneRaw).replace(/[\s\-\(\)]/g, "").trim() || null
+        : null;
+
+    // Require either (phone) or (customerId for existing customer). Require categoryId and serviceId always.
+    const isExistingCustomerFlow =
+      customerIdBody != null &&
+      ["CALL_CENTER", "DISPATCHER", "ADMIN"].includes(req.user?.role);
+
+    if (isExistingCustomerFlow) {
+      // Create SR for existing customer: customerId, categoryId, serviceId required; address can come from customer
+      if (!categoryId || !serviceId) {
+        return res.status(400).json({
+          message: "categoryId and serviceId are required",
+        });
+      }
+    } else {
+      // Create by phone: phone, address, categoryId, serviceId required
+      if (!phone || !address || !categoryId || !serviceId) {
+        return res.status(400).json({
+          message: "Phone, address, categoryId, and serviceId are required",
+        });
+      }
     }
 
-    // Validate phone format (exactly 8 digits starting with 2, 3, or 4)
-    if (!isValidPhone(phone)) {
+    // Validate phone format when phone is provided (skip when using existing customer by customerId)
+    if (phone && !isValidPhone(phone)) {
       return res.status(400).json({
         message:
           "Invalid phone format. Must be exactly 8 digits starting with 2, 3, or 4 (e.g., 22345678, 31234567, 45678901)",
@@ -73,8 +94,8 @@ export const createSR = async (req, res, next) => {
       });
     }
 
-    // For call center: Check if user exists by phone
-    if (req.user?.role === "CALL_CENTER") {
+    // For call center: Check if user exists by phone (only when not using existing customerId)
+    if (req.user?.role === "CALL_CENTER" && !isExistingCustomerFlow) {
       const existingUser = await prisma.user.findUnique({ where: { phone } });
 
       // If user doesn't exist, name and email are required
@@ -172,6 +193,40 @@ export const createSR = async (req, res, next) => {
       }
     }
 
+    // Resolve existing customer when customerId is provided (CALL_CENTER / DISPATCHER / ADMIN)
+    let existingCustomer = null;
+    let finalAddressForSr = address || null;
+    if (isExistingCustomerFlow) {
+      existingCustomer = await prisma.user.findUnique({
+        where: { id: Number(customerIdBody) },
+        select: {
+          id: true,
+          phone: true,
+          name: true,
+          email: true,
+          homeAddress: true,
+          role: true,
+        },
+      });
+      if (!existingCustomer) {
+        return res.status(404).json({
+          message: "Customer not found for the given customerId",
+        });
+      }
+      if (existingCustomer.role !== "CUSTOMER") {
+        return res.status(400).json({
+          message: "User is not a customer",
+        });
+      }
+      finalAddressForSr = address || existingCustomer.homeAddress || null;
+      if (!finalAddressForSr) {
+        return res.status(400).json({
+          message:
+            "Address is required. Provide address in the request or add homeAddress to the customer profile.",
+        });
+      }
+    }
+
     let customerId = null;
     let createdById = null;
     let isGuest = true; // Default to guest
@@ -203,28 +258,35 @@ export const createSR = async (req, res, next) => {
       finalSource = "CALL_CENTER";
       createdById = req.user.id;
 
-      // Check if customer exists by phone
-      let customer = await prisma.user.findUnique({ where: { phone } });
+      if (isExistingCustomerFlow && existingCustomer) {
+        customerId = existingCustomer.id;
+        // finalAddressForSr already set above
+      } else {
+        // Create or find customer by phone
+        let customer = await prisma.user.findUnique({ where: { phone } });
 
-      if (!customer) {
-        // Create new customer with provided name and email
-        customer = await prisma.user.create({
-          data: {
-            phone,
-            name,
-            email,
-            passwordHash: "",
-            role: "CUSTOMER",
-            homeAddress: homeAddress || address,
-            latitude: latitude ? parseFloat(latitude) : null,
-            longitude: longitude ? parseFloat(longitude) : null,
-            registrationSource: "CALL_CENTER",
-            createdById: req.user.id,
-          },
-        });
+        if (!customer) {
+          // Create new customer with provided name and email
+          customer = await prisma.user.create({
+            data: {
+              phone,
+              name,
+              email,
+              passwordHash: "",
+              role: "CUSTOMER",
+              homeAddress: homeAddress || address,
+              latitude: latitude ? parseFloat(latitude) : null,
+              longitude: longitude ? parseFloat(longitude) : null,
+              registrationSource: "CALL_CENTER",
+              createdById: req.user.id,
+            },
+          });
+        }
+
+        customerId = customer.id;
+        finalAddressForSr = address;
       }
 
-      customerId = customer.id;
       isGuest = false; // Call center creates for authenticated customers
     }
     // Handle authenticated customer SR creation
@@ -233,6 +295,7 @@ export const createSR = async (req, res, next) => {
       createdById = req.user.id;
       isGuest = false; // Authenticated customer
       finalSource = "CUSTOMER_APP";
+      finalAddressForSr = address;
 
       console.log(
         `✅ Authenticated customer ${req.user.phone} creating SR (isGuest: false)`,
@@ -270,6 +333,7 @@ export const createSR = async (req, res, next) => {
       isGuest = true; // Guest user from web portal
       finalSource = "WEB_PORTAL";
       createdById = null; // No authenticated creator
+      finalAddressForSr = address;
 
       console.log(
         `🌐 Guest user ${phone} (${guestUser.name}) creating SR (isGuest: true)`,
@@ -286,7 +350,7 @@ export const createSR = async (req, res, next) => {
         subserviceId: subserviceId ? Number(subserviceId) : null, // Optional
         description: finalDescription,
         priority: finalPriority,
-        address,
+        address: finalAddressForSr,
         streetAddress: streetAddress || null,
         city: city || null,
         landmark: landmark || null,
@@ -322,7 +386,7 @@ export const createSR = async (req, res, next) => {
     // Save address and GPS to customer (User) so homeAddress/location are persisted
     if (customerId) {
       const userUpdate = {};
-      if (address) userUpdate.homeAddress = address;
+      if (finalAddressForSr) userUpdate.homeAddress = finalAddressForSr;
       if (latitude != null && longitude != null) {
         userUpdate.latitude = parseFloat(latitude);
         userUpdate.longitude = parseFloat(longitude);
@@ -432,6 +496,8 @@ export const listSR = async (req, res, next) => {
                 amount: true,
                 status: true,
                 method: true,
+                transactionRef: true,
+                createdAt: true,
               },
             },
             review: {
@@ -615,6 +681,8 @@ export const getMySRs = async (req, res, next) => {
                 amount: true,
                 status: true,
                 method: true,
+                transactionRef: true,
+                createdAt: true,
               },
             },
             review: {

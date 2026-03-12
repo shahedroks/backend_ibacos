@@ -452,6 +452,21 @@ export const loginUser = async (credentials) => {
     throw new Error("Invalid password");
   }
 
+  // Technicians start OFFLINE on login; they must explicitly go online in the app.
+  // This prevents them staying "online" when the app was closed without calling logout.
+  if (
+    user.role === "TECH_INTERNAL" ||
+    user.role === "TECH_FREELANCER"
+  ) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        locationStatus: "OFFLINE",
+        locationUpdatedAt: new Date(),
+      },
+    });
+  }
+
   // Generate JWT token
   const token = signToken({
     id: user.id,
@@ -582,6 +597,24 @@ export const logoutUser = async (userId) => {
       entityId: userId,
     },
   });
+
+  // Mark technician as OFFLINE so they don't stay "online" in dispatcher/admin views
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true },
+  });
+  if (
+    user &&
+    (user.role === "TECH_INTERNAL" || user.role === "TECH_FREELANCER")
+  ) {
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        locationStatus: "OFFLINE",
+        locationUpdatedAt: new Date(),
+      },
+    });
+  }
 
   return { success: true };
 };

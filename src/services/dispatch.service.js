@@ -121,6 +121,13 @@ export const getTechnicianStatus = async () => {
   ]);
 
   return {
+    // Explicit keys for Overview UI (Online, Busy, Offline, Blocked)
+    online: activeTechnicians,
+    busy: busyTechnicians,
+    offline: offlineTechnicians,
+    blocked: blockedTechnicians,
+
+    // Detailed/camelCase keys (backward compatibility)
     activeTechnicians,
     busyTechnicians,
     blockedTechnicians,

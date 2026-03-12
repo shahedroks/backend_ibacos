@@ -8,6 +8,8 @@ import {
   notifyPaymentRejected,
 } from "../services/notification.service.js";
 import { uploadImageToService } from "../utils/imageUpload.js";
+import { emitToUser, emitToRoles } from "../realtime/index.js";
+import { REALTIME_EVENTS } from "../realtime/events.js";
 
 export const getAllPayments = async (req, res, next) => {
   try {
@@ -321,6 +323,18 @@ export const verifyPayment = async (req, res, next) => {
           notificationError.message,
         );
       }
+
+      const payload = { workOrderId: wo.id, woNumber: wo.woNumber, status: "PAID_VERIFIED", paymentId: updatedPayment.id, customerId: wo.customerId, technicianId: wo.technicianId, dispatcherId: wo.dispatcherId };
+      if (wo.technicianId) {
+        emitToUser(wo.technicianId, REALTIME_EVENTS.WORK_ORDER_PAID, payload);
+        emitToUser(wo.technicianId, REALTIME_EVENTS.TECHNICIAN_JOBS_UPDATED, {
+          technicianId: wo.technicianId,
+          reason: "WORK_ORDER_PAID",
+        });
+      }
+      emitToUser(wo.customerId, REALTIME_EVENTS.WORK_ORDER_PAID, payload);
+      emitToUser(wo.customerId, REALTIME_EVENTS.PAYMENT_VERIFIED, payload);
+      emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_PAID, payload);
 
       return res.json({
         success: true,

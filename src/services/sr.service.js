@@ -1,5 +1,7 @@
 // src/services/sr.service.js
 import { prisma } from '../prisma.js';
+import { emitToRoles } from '../realtime/index.js';
+import { REALTIME_EVENTS } from '../realtime/events.js';
 
 // simple SR number generator
 const generateSRNumber = () => 'SR-' + Date.now();
@@ -60,6 +62,15 @@ export const createServiceRequest = async (srData) => {
       entityType: 'SERVICE_REQUEST',
       entityId: sr.id,
     },
+  });
+
+  emitToRoles(['DISPATCHER', 'ADMIN', 'CALL_CENTER'], REALTIME_EVENTS.SERVICE_REQUEST_CREATED, {
+    serviceRequestId: sr.id,
+    srNumber: sr.srNumber,
+    status: sr.status,
+    customerId: sr.customerId,
+    categoryId: sr.categoryId,
+    source: sr.source,
   });
 
   return sr;

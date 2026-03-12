@@ -108,7 +108,8 @@ app.use("/uploads", express.static("uploads"));
 app.use("/api/auth", authRoutes);
 app.use("/api/otp", otpRoutes);
 app.use("/api/sr", srRoutes);
-app.use("/api/wos", woRoutes); // Changed from /api/wo to /api/wos
+app.use("/api/wos", woRoutes); // Primary path
+app.use("/api/work-orders", woRoutes); // Alias for compatibility (e.g. Postman, web app)
 app.use("/api/payments", paymentRoutes);
 app.use("/api/commissions", commissionRoutes);
 app.use("/api/categories", categoryRoutes);

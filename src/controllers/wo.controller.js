@@ -14,6 +14,8 @@ import {
   getRemainingTime,
   TIME_CONFIG,
 } from "../services/timeLimit.service.js";
+import { emitToUser, emitToRoles } from "../realtime/index.js";
+import { REALTIME_EVENTS } from "../realtime/events.js";
 
 const generateWONumber = () => "WO-" + Date.now();
 
@@ -70,7 +72,10 @@ export const getWOById = async (req, res, next) => {
             amount: true,
             method: true,
             status: true,
+            transactionRef: true,
+            proofUrl: true,
             createdAt: true,
+            verifiedAt: true,
           },
         },
         commissions: {
@@ -160,8 +165,10 @@ export const getAllWorkOrders = async (req, res, next) => {
               amount: true,
               method: true,
               status: true,
+              transactionRef: true,
               proofUrl: true,
               createdAt: true,
+              verifiedAt: true,
             },
           },
           commissions: {
@@ -1226,6 +1233,18 @@ export const cancelWO = async (req, res, next) => {
 
     // Clear response deadline if exists
     clearResponseDeadline(wo.id);
+
+    // Realtime: notify technician, customer, dispatchers
+    const payload = { workOrderId: updated.id, woNumber: updated.woNumber, status: "CANCELLED", customerId: updated.customerId, technicianId: updated.technicianId, dispatcherId: updated.dispatcherId, cancelReason: cancellationReason };
+    if (updated.technicianId) {
+      emitToUser(updated.technicianId, REALTIME_EVENTS.WORK_ORDER_CANCELLED, payload);
+      emitToUser(updated.technicianId, REALTIME_EVENTS.TECHNICIAN_JOBS_UPDATED, {
+        technicianId: updated.technicianId,
+        reason: "WORK_ORDER_CANCELLED",
+      });
+    }
+    emitToUser(updated.customerId, REALTIME_EVENTS.WORK_ORDER_CANCELLED, payload);
+    emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.WORK_ORDER_CANCELLED, payload);
 
     // Send notification to technician and customer
     // TODO: Implement notification service for cancellation

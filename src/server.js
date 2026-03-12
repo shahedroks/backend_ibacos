@@ -1,7 +1,9 @@
 /** @format */
+import http from "http";
 import app from "./app.js";
 import { initializeFirebase } from "./utils/firebase.js";
 import { checkDatabaseConnection } from "./prisma.js";
+import { initRealtime } from "./realtime/index.js";
 
 try {
   initializeFirebase();
@@ -22,8 +24,12 @@ const startServer = async () => {
     console.warn("⚠️ DB check threw error, starting server anyway:", e?.message);
   }
 
-  app.listen(PORT, host, () => {
+  const httpServer = http.createServer(app);
+  initRealtime(httpServer);
+
+  httpServer.listen(PORT, host, () => {
     console.log(`🚀 FSM Server running on port ${PORT}`);
+    console.log(`🔌 Realtime (Socket.io) enabled at path /socket.io/`);
   });
 };
 

@@ -3,6 +3,8 @@
 // src/controllers/location.controller.js
 import { prisma } from "../prisma.js";
 import geoip from "geoip-lite";
+import { emitToRoles } from "../realtime/index.js";
+import { REALTIME_EVENTS } from "../realtime/events.js";
 
 // Helper function to get IP-based location (fallback)
 const getIpLocation = (req) => {
@@ -77,9 +79,14 @@ export const updateLocation = async (req, res, next) => {
     if (latitude && longitude) {
       updateData.lastLatitude = Number(latitude);
       updateData.lastLongitude = Number(longitude);
-      // Auto-set status to ONLINE when location is actively updated (unless explicitly set otherwise)
-      if (!status) {
-        updateData.locationStatus = "ONLINE";
+      // Only set ONLINE when status is explicitly sent. Do not overwrite with ONLINE
+      // when the app only sends a location ping—so if the technician set OFFLINE
+      // in the app, they stay OFFLINE until they explicitly go Online again.
+      if (status) {
+        const validStatuses = ["ONLINE", "OFFLINE", "BUSY"];
+        if (validStatuses.includes(status.toUpperCase())) {
+          updateData.locationStatus = status.toUpperCase();
+        }
       }
     }
 
@@ -99,13 +106,29 @@ export const updateLocation = async (req, res, next) => {
       data: updateData,
     });
 
+    // Realtime: technician location/status for dispatcher & admin dashboards
+    if (updateData.locationStatus) {
+      emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.TECHNICIAN_STATUS, {
+        technicianId,
+        locationStatus: updateData.locationStatus,
+        locationUpdatedAt: updateData.locationUpdatedAt,
+      });
+    }
+    if (updateData.lastLatitude != null && updateData.lastLongitude != null) {
+      emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.TECHNICIAN_LOCATION, {
+        technicianId,
+        latitude: updateData.lastLatitude,
+        longitude: updateData.lastLongitude,
+        locationStatus: updateData.locationStatus,
+        locationUpdatedAt: updateData.locationUpdatedAt,
+      });
+    }
+
     return res.json({
       message: "Location updated successfully",
       updated: {
         coordinates: latitude && longitude ? true : false,
-        status:
-          status ||
-          (!status && !latitude && !longitude ? "ONLINE" : "unchanged"),
+        status: status ? status.toUpperCase() : "unchanged",
         locationSource, // 'manual', 'auto-ip', or 'none'
       },
     });
@@ -244,7 +267,7 @@ export const getTechnicianLocation = async (req, res, next) => {
       role: technician.role,
       latitude: technician.lastLatitude,
       longitude: technician.lastLongitude,
-      status: technician.locationStatus || "ONLINE",
+      status: technician.locationStatus || "OFFLINE",
       lastUpdated: technician.locationUpdatedAt,
       technicianProfile: technician.technicianProfile,
     });
@@ -470,6 +493,15 @@ export const setTechnicianStatus = async (req, res, next) => {
     console.log(
       `📍 Technician ${updated.name} (ID: ${technicianId}) set status to ${normalizedStatus}`,
     );
+
+    // Realtime: notify dispatcher/admin so technician list updates
+    emitToRoles(["DISPATCHER", "ADMIN", "CALL_CENTER"], REALTIME_EVENTS.TECHNICIAN_STATUS, {
+      technicianId: updated.id,
+      locationStatus: updated.locationStatus,
+      lastUpdated: updated.locationUpdatedAt,
+      lastLatitude: updated.lastLatitude,
+      lastLongitude: updated.lastLongitude,
+    });
 
     return res.json({
       message: `Status updated to ${normalizedStatus}`,

@@ -707,6 +707,7 @@ export const getWorkHistory = async (technicianId) => {
           amount: true,
           status: true,
           verifiedAt: true,
+          transactionRef: true,
         },
       },
       commissions: {
